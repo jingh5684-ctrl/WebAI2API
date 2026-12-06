@@ -20,6 +20,20 @@ import { logger } from '../../utils/logger.js';
 const TARGET_URL = 'https://www.doubao.com/chat/';
 
 /**
+ * 由模型 ID 推导页面展示名（用于动态同步得到的模型）
+ * 例：seedream-5.0-flash -> Seedream 5.0 Flash
+ * @param {string} id - 模型 ID
+ * @returns {string} 页面展示名
+ */
+function codeNameFromId(id) {
+    return String(id || '')
+        .split('-')
+        .filter(Boolean)
+        .map(seg => (/^\d/.test(seg) ? seg : seg.charAt(0).toUpperCase() + seg.slice(1)))
+        .join(' ');
+}
+
+/**
  * 执行图片生成任务
  * @param {object} context - 浏览器上下文 { page, config }
  * @param {string} prompt - 提示词
@@ -31,8 +45,11 @@ const TARGET_URL = 'https://www.doubao.com/chat/';
 async function generate(context, prompt, imgPaths, modelId, meta = {}) {
     const { page, config } = context;
 
-    // 获取模型配置
-    const modelConfig = manifest.models.find(m => m.id === modelId) || manifest.models[0];
+    // 获取模型配置（支持动态同步得到的模型）
+    const modelConfig = manifest.models.find(m => m.id === modelId) || {
+        id: modelId,
+        codeName: codeNameFromId(modelId)
+    };
     const { codeName } = modelConfig;
 
     try {
@@ -97,8 +114,10 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
             logger.info('适配器', '图片上传完成', meta);
         }
 
-        // 4. 填写提示词
-        const inputLocator = page.locator('#input-engine-container div[role="textbox"]');
+        // 4. 填写提示词（新界面为 contenteditable 编辑器，旧界面为 role=textbox）
+        const inputLocator = page.locator(
+            '#input-engine-container div.tiptap[contenteditable="true"], #input-engine-container div[role="textbox"]'
+        ).first();
         await waitForInput(page, inputLocator, { click: true });
         await humanType(page, inputLocator, prompt);
 
@@ -268,6 +287,121 @@ function extractRawImage(sseData) {
 }
 
 /**
+ * 从页面模型菜单同步图片模型清单
+ * @param {object} page - Playwright 页面
+ * @returns {Promise<object[]|null>} 模型定义列表，无法获取时返回 null
+ */
+async function syncModels(page, browserContext = null) {
+    let workPage = page;
+    let ownsPage = false;
+
+    try {
+        // 优先在后台标签页同步，避免干扰正在展示的 Worker 页面
+        if (browserContext) {
+            workPage = await browserContext.newPage();
+            ownsPage = true;
+        }
+
+        await gotoWithCheck(workPage, TARGET_URL);
+
+        const skillBtn = workPage.locator('button[data-skill-id="skill_bar_button_3"]');
+        await skillBtn.waitFor({ state: 'visible', timeout: 20000 });
+        await safeClick(workPage, skillBtn, { bias: 'button' });
+
+        const modelBtn = workPage.locator('button').filter({ hasText: /Seedream/i }).first();
+        await modelBtn.waitFor({ state: 'visible', timeout: 10000 });
+
+        // 记录当前选中的模型，同步结束后恢复
+        const originalText = ((await modelBtn.innerText()) || '').replace(/\s+/g, ' ').trim();
+        const originalName = originalText.replace(/^模型\s*/, '');
+
+        // 打开模型菜单，收集候选项名称（跳过需要开通会员的项）
+        await safeClick(workPage, modelBtn, { bias: 'button' });
+        const items = workPage.locator('[role="menuitem"]');
+        await items.first().waitFor({ state: 'visible', timeout: 5000 });
+
+        const names = [];
+        const seenNames = new Set();
+        const count = await items.count();
+        for (let i = 0; i < count; i++) {
+            const text = ((await items.nth(i).innerText()) || '').trim();
+            if (!text) continue;
+
+            const name = text.split('\n')[0].trim();
+            if (!/seedream/i.test(name) || seenNames.has(name)) continue;
+            if (/升级|会员|开通|订阅/.test(text)) continue; // 会员模型不点击，避免弹出开通引导
+            seenNames.add(name);
+            names.push(name);
+        }
+        await workPage.keyboard.press('Escape').catch(() => { });
+
+        // 逐个验证是否真的能切换（部分模型对当前账号不可用，点击后不会生效）
+        const models = [];
+        const seenIds = new Set();
+        for (const name of names) {
+            try {
+                await safeClick(workPage, modelBtn, { bias: 'button' });
+                await items.first().waitFor({ state: 'visible', timeout: 5000 });
+
+                const option = workPage.getByRole('menuitem', { name }).first();
+                await option.click({ timeout: 3000 });
+
+                // 轮询确认模型确实切换成功（页面渲染有延迟）
+                let applied = false;
+                for (let k = 0; k < 6; k++) {
+                    const current = ((await modelBtn.innerText()) || '').replace(/\s+/g, ' ');
+                    if (current.includes(name)) {
+                        applied = true;
+                        break;
+                    }
+                    await sleep(500);
+                }
+
+                if (!applied) {
+                    await workPage.keyboard.press('Escape').catch(() => { });
+                    continue;
+                }
+
+                const id = name.toLowerCase().replace(/\s+/g, '-');
+                if (seenIds.has(id)) continue;
+                seenIds.add(id);
+
+                models.push({
+                    id,
+                    codeName: name,
+                    displayName: name,
+                    type: 'image',
+                    imagePolicy: 'optional',
+                    capabilities: ['image']
+                });
+            } catch {
+                await workPage.keyboard.press('Escape').catch(() => { });
+            }
+        }
+
+        // 恢复同步前用户选中的模型
+        if (originalName) {
+            try {
+                await safeClick(workPage, modelBtn, { bias: 'button' });
+                await items.first().waitFor({ state: 'visible', timeout: 5000 });
+                await workPage.getByRole('menuitem', { name: originalName }).first().click({ timeout: 3000 });
+            } catch {
+                await workPage.keyboard.press('Escape').catch(() => { });
+            }
+        }
+
+        return models.length > 0 ? models : null;
+    } catch {
+        return null;
+    } finally {
+        if (ownsPage) {
+            await workPage.close().catch(() => { });
+            await page.bringToFront().catch(() => { });
+        }
+    }
+}
+
+/**
  * 适配器 manifest
  */
 export const manifest = {
@@ -286,6 +420,9 @@ export const manifest = {
     ],
 
     navigationHandlers: [],
+
+    // 动态模型同步
+    syncModels,
 
     generate
 };

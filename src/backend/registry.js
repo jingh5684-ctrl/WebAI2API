@@ -27,6 +27,48 @@ export const IMAGE_POLICY = {
 };
 
 /**
+ * 从静态模型定义推导能力标签（动态同步的模型自带 capabilities）
+ * @param {object} model
+ * @returns {string[]}
+ */
+function deriveCapabilities(model) {
+    const caps = new Set();
+    const type = model.type || 'image';
+    caps.add(type);
+
+    if (model.search) caps.add('search');
+    if (model.imagePolicy && model.imagePolicy !== IMAGE_POLICY.FORBIDDEN) caps.add('vision');
+    if (/cod(e|er)/i.test(model.id)) caps.add('code');
+
+    return Array.from(caps);
+}
+
+/**
+ * 组装对外的模型信息
+ * @param {string} adapterId
+ * @param {object} model
+ * @returns {object}
+ */
+function buildModelInfo(adapterId, model) {
+    return {
+        id: model.id,
+        object: 'model',
+        created: Math.floor(Date.now() / 1000),
+        owned_by: adapterId,
+        source_adapter: adapterId,
+        image_policy: model.imagePolicy,
+        type: model.type || 'image',
+        search: !!model.search,
+        display_name: model.displayName || model.codeName || model.id,
+        capabilities: model.capabilities || deriveCapabilities(model),
+        ...(['lmarena_text', 'lmarena_all'].includes(adapterId) && model.type === 'text'
+            ? { tool_calling: 'emulated' } : {}),
+        source: model.source || 'static'
+    };
+}
+
+
+/**
  * 适配器注册表类
  */
 class AdapterRegistry {
@@ -216,6 +258,24 @@ class AdapterRegistry {
     }
 
     /**
+     * 应用动态同步的模型清单（以平台实际提供的模型为准）
+     * @param {string} id - 适配器 ID
+     * @param {object[]} models - 动态模型定义
+     * @param {object} [meta] - { source, updatedAt }
+     * @returns {boolean} 是否应用成功
+     */
+    applyDynamicModels(id, models, meta = {}) {
+        const adapter = this.adapters.get(id);
+        if (!adapter || !Array.isArray(models) || models.length === 0) return false;
+
+        // 同步成功时以平台清单为准，避免展示平台上已不存在的静态模型
+        adapter.models = models.map(m => ({ ...m, source: 'dynamic' }));
+        adapter.modelsSource = meta.source || 'dynamic';
+        adapter.modelsUpdatedAt = meta.updatedAt || new Date().toISOString();
+        return true;
+    }
+
+    /**
      * 获取指定适配器的模型列表 (OpenAI 格式)
      * @param {string} id - 适配器 ID
      * @returns {object}
@@ -228,14 +288,7 @@ class AdapterRegistry {
 
         const data = adapter.models
             .filter(m => this.isModelEnabled(id, m.id))
-            .map(m => ({
-                id: m.id,
-                object: 'model',
-                created: Math.floor(Date.now() / 1000),
-                owned_by: id,
-                image_policy: m.imagePolicy,
-                type: m.type || 'image'
-            }));
+            .map(m => buildModelInfo(id, m));
 
         return { object: 'list', data };
     }
@@ -321,14 +374,7 @@ class AdapterRegistry {
         for (const [id, adapter] of this.adapters) {
             if (adapter.models) {
                 for (const m of adapter.models) {
-                    allModels.push({
-                        id: m.id,
-                        object: 'model',
-                        created: Math.floor(Date.now() / 1000),
-                        owned_by: id,
-                        image_policy: m.imagePolicy,
-                        type: m.type || 'image'
-                    });
+                    allModels.push(buildModelInfo(id, m));
                 }
             }
         }

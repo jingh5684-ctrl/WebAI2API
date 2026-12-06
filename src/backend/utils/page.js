@@ -131,6 +131,20 @@ export async function gotoWithCheck(page, url, options = {}) {
 }
 
 /**
+ * 检测登录弹窗是否可见（LMArena 未登录时会弹出登录框）
+ * @param {import('playwright-core').Page} page - 页面对象
+ * @param {number} [timeout=500] - 检测超时时间（毫秒）
+ * @returns {Promise<boolean>}
+ */
+export async function isLoginWallVisible(page, timeout = 500) {
+    try {
+        return await page.locator('text=Log in or Create Account').first().isVisible({ timeout });
+    } catch {
+        return false;
+    }
+}
+
+/**
  * 尝试导航到 URL（不抛异常版本，用于需要收集错误的场景）
  * @param {import('playwright-core').Page} page - 页面对象
  * @param {string} url - 目标 URL

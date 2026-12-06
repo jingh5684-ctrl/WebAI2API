@@ -16,6 +16,7 @@ import {
 import { ERROR_CODES } from './errors.js';
 import { incrementSuccess, incrementFailed } from '../utils/stats.js';
 import { createRecord, updateRecord, processResponseMedia } from '../utils/history.js';
+import { parseToolResponse } from './api/openai/tools.js';
 
 /**
  * @typedef {object} TaskContext
@@ -94,7 +95,7 @@ export function createQueueManager(queueConfig, callbacks) {
      * @param {TaskContext} task - 任务上下文
      */
     async function processTask(task) {
-        const { res, prompt, imagePaths, modelId, modelName, id, isStreaming, reasoning } = task;
+        const { res, prompt, imagePaths, modelId, modelName, id, isStreaming, reasoning, toolContext } = task;
         const startTime = Date.now();
 
         logger.info('服务器', '[队列] 开始处理任务', { id, remaining: queue.length });
@@ -133,7 +134,8 @@ export function createQueueManager(queueConfig, callbacks) {
             }
 
             // 调用核心生图逻辑 (通过 Pool 分发)
-            const result = await generate(poolContext, prompt, imagePaths, modelId, { id, reasoning });
+            const generated = await generate(poolContext, prompt, imagePaths, modelId, { id, reasoning });
+            const result = parseToolResponse(generated, toolContext);
 
             // 清除心跳
             if (heartbeatInterval) clearInterval(heartbeatInterval);
@@ -165,6 +167,7 @@ export function createQueueManager(queueConfig, callbacks) {
             let reasoningContent = null;  // 思考过程内容
             let historyResponseText = '';  // 历史记录中存储的文本（不含 base64）
 
+            const toolCalls = result.tool_calls;
             if (result.image) {
                 // 判断是否开启 Markdown 格式
                 const imageMarkdown = config?.server?.imageMarkdown || false;
@@ -175,6 +178,9 @@ export function createQueueManager(queueConfig, callbacks) {
                 }
                 // 历史记录只存原始 URL，不存 base64
                 historyResponseText = result.imageUrl || '';
+            } else if (toolCalls?.length) {
+                finalContent = result.text ?? null;
+                historyResponseText = JSON.stringify({ content: finalContent, tool_calls: toolCalls });
             } else {
                 finalContent = result.text || '生成失败';
                 historyResponseText = result.text || '';
@@ -206,14 +212,14 @@ export function createQueueManager(queueConfig, callbacks) {
             });
 
             // 发送成功响应
-            logger.info('服务器', '准备发送响应...', { id, isStreaming, contentLength: finalContent.length, hasReasoning: !!reasoningContent });
+            logger.info('服务器', '准备发送响应...', { id, isStreaming, contentLength: finalContent?.length || 0, hasReasoning: !!reasoningContent });
             if (isStreaming) {
-                const chunk = buildChatCompletionChunk(finalContent, modelName, 'stop', reasoningContent);
+                const chunk = buildChatCompletionChunk(finalContent, modelName, toolCalls?.length ? 'tool_calls' : 'stop', reasoningContent, toolCalls);
                 sendSse(res, chunk);
                 sendSseDone(res);
                 logger.info('服务器', '流式响应已结束', { id });
             } else {
-                const response = buildChatCompletion(finalContent, modelName, reasoningContent);
+                const response = buildChatCompletion(finalContent, modelName, reasoningContent, toolCalls);
                 sendJson(res, 200, response);
                 logger.info('服务器', 'JSON 响应已发送', { id });
             }

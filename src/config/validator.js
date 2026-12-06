@@ -161,6 +161,11 @@ export function validateInstancesConfig(data) {
             }
         }
 
+        // headless 校验（可选，实例级无头模式，未设置时跟随全局）
+        if (inst.headless !== undefined && inst.headless !== null && typeof inst.headless !== 'boolean') {
+            errors.push(`${prefix}: headless 必须是布尔值`);
+        }
+
         // Proxy 校验（可选）
         if (inst.proxy) {
             if (inst.proxy.enable !== undefined && typeof inst.proxy.enable !== 'boolean') {

@@ -7,6 +7,7 @@ import fs from 'fs';
 import { logger } from '../../utils/logger.js';
 import { initBrowserBase, createCursor } from '../engine/launcher.js';
 import { registry } from '../registry.js';
+import { syncModelsForTypes } from '../modelSync.js';
 import { tryGotoWithCheck } from '../utils/page.js';
 
 /**
@@ -21,6 +22,7 @@ export class Worker {
         this.name = workerConfig.name;
         this.type = workerConfig.type;
         this.instanceName = workerConfig.instanceName || null;
+        this.instanceHeadless = workerConfig.headless;
         this.userDataDir = workerConfig.userDataDir;
         this.proxyConfig = workerConfig.resolvedProxy;
         this.globalConfig = globalConfig;
@@ -105,6 +107,17 @@ export class Worker {
         }
 
         this.initialized = true;
+        this._syncModels();
+    }
+
+    /**
+     * 初始化后异步同步动态模型清单（不阻塞 Worker 就绪）
+     * @private
+     */
+    _syncModels() {
+        if (!this.page) return;
+        const types = this.type === 'merge' ? this.mergeTypes : [this.type];
+        syncModelsForTypes(types, this.page, this.browser);
     }
 
     /**
@@ -189,6 +202,7 @@ export class Worker {
 
         this.initialized = true;
         logger.info('工作池', `[${this.name}] 标签页已成功重新创建`);
+        this._syncModels();
     }
 
     /**
@@ -199,6 +213,7 @@ export class Worker {
         const base = await initBrowserBase(this.globalConfig, {
             userDataDir: this.userDataDir,
             instanceName: this.instanceName,
+            headless: this.instanceHeadless,
             proxyConfig: this.proxyConfig
         });
 
@@ -512,6 +527,7 @@ export class Worker {
         await this._initNewBrowser(this._targetUrl || 'about:blank', this._navigationHandler || null);
         this.initialized = true;
         logger.info('工作池', `[${this.name}] 浏览器已成功重新初始化`);
+        this._syncModels();
     }
 
     /**
@@ -528,7 +544,7 @@ export class Worker {
                     for (const m of result.data) {
                         if (!seenIds.has(m.id)) {
                             seenIds.add(m.id);
-                            allModels.push({ ...m, owned_by: 'internal_server' });
+                            allModels.push({ ...m, owned_by: 'internal_server', worker: this.name, adapter: this.type });
                         }
                     }
                 }
@@ -541,7 +557,9 @@ export class Worker {
                         allModels.push({
                             ...m,
                             id: `${type}/${m.id}`,
-                            owned_by: type
+                            owned_by: type,
+                            worker: this.name,
+                            adapter: type
                         });
                     }
                 }
@@ -551,22 +569,26 @@ export class Worker {
         } else {
             const result = registry.getModelsForAdapter(this.type);
             const models = result?.data || [];
-            const allModels = [];
 
-            for (const m of models) {
-                allModels.push({ ...m, owned_by: 'internal_server' });
-            }
-
-            for (const m of models) {
-                allModels.push({
-                    ...m,
-                    id: `${this.type}/${m.id}`,
-                    owned_by: this.type
-                });
-            }
-
-            return allModels;
+            // 单适配器 Worker 无需暴露 "类型/模型" 别名，避免同一模型出现两份
+            return models.map(m => ({ ...m, owned_by: 'internal_server', worker: this.name, adapter: this.type }));
         }
+    }
+
+    /**
+     * 归一化模型键：去掉可选的 "适配器类型/" 前缀（单适配器 Worker）
+     * @private
+     * @param {string} modelKey - 模型键
+     * @returns {string} 实际模型 ID
+     */
+    _normalizeModelKey(modelKey) {
+        if (typeof modelKey === 'string' && modelKey.includes('/')) {
+            const [prefix, ...rest] = modelKey.split('/');
+            if (prefix === this.type && rest.length > 0) {
+                return rest.join('/');
+            }
+        }
+        return modelKey;
     }
 
     /**
@@ -589,7 +611,7 @@ export class Worker {
                 }
             }
         } else {
-            return registry.getImagePolicy(this.type, modelKey);
+            return registry.getImagePolicy(this.type, this._normalizeModelKey(modelKey));
         }
 
         // 宽松策略：只要有一个 optional 就返回 optional
@@ -617,7 +639,7 @@ export class Worker {
             }
             return 'image';
         } else {
-            return registry.getModelType(this.type, modelKey);
+            return registry.getModelType(this.type, this._normalizeModelKey(modelKey));
         }
     }
 

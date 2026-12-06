@@ -226,6 +226,10 @@ curl http://localhost:3000/v1/chat/completions \
   }'
 ```
 
+#### LMArena 工具调用
+
+LMArena 文本路由支持 OpenAI `tools` / `tool_calls` 的**提示词模拟兼容**（非网站原生工具调用），含工具结果续接、`tool_choice` 与流式响应。工具由客户端校验和执行；不支持 `strict:true`。详见 [使用说明与限制](docs/lmarena-tool-calling.md)。
+
 #### 多模态请求(文生图/图生图)
 
 **支持的图片格式**:

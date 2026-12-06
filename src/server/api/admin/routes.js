@@ -391,12 +391,23 @@ export function createAdminRouter(context) {
                     const adapter = registry.getAdapter(id);
                     if (adapter) {
                         const config = adapterConfig[id] || {};
+                        const modelInfos = registry.getModelsForAdapter(id).data;
                         adapters.push({
                             id: adapter.id,
                             displayName: adapter.displayName || adapter.id,
                             description: adapter.description || '',
-                            modelCount: adapter.models?.length || 0,
-                            models: (adapter.models || []).map(m => m.id),
+                            modelCount: modelInfos.length,
+                            models: modelInfos.map(m => ({
+                                id: m.id,
+                                displayName: m.display_name,
+                                type: m.type,
+                                imagePolicy: m.image_policy,
+                                search: m.search,
+                                capabilities: m.capabilities,
+                                source: m.source
+                            })),
+                            modelsSource: adapter.modelsSource || 'static',
+                            modelsUpdatedAt: adapter.modelsUpdatedAt || null,
                             modelFilter: config.modelFilter || { mode: 'blacklist', list: [] },
                             configSchema: adapter.configSchema || []
                         });

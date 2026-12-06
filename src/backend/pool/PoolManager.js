@@ -5,6 +5,7 @@
 
 import { logger } from '../../utils/logger.js';
 import { registry } from '../registry.js';
+import { loadModelCaches } from '../modelSync.js';
 import { createStrategySelector } from '../strategies/index.js';
 import { executeWithFailover } from '../strategies/failover.js';
 import { normalizeError } from '../utils/error.js';
@@ -38,6 +39,9 @@ export class PoolManager {
         // 注入适配器配置（用于模型过滤）
         const adapterConfig = this.config.backend?.adapter || {};
         registry.setAdapterConfig(adapterConfig);
+
+        // 加载上次同步的模型缓存（Worker 启动后会再异步刷新）
+        loadModelCaches();
 
         // 解析登录模式参数
         let loginWorkerName = null;

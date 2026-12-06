@@ -28,6 +28,7 @@ export {
     waitForInput,
     gotoWithCheck,
     tryGotoWithCheck,
+    isLoginWallVisible,
     waitApiResponse,
     scrollToElement,
 } from './page.js';
@@ -42,3 +43,6 @@ export {
 
 // 资源下载
 export { useContextDownload } from './download.js';
+
+// LMArena 页面交互
+export { selectArenaModel, ARENA_INPUT_SELECTOR, ARENA_SUBMIT_SELECTOR } from './arena.js';

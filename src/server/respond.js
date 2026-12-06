@@ -107,9 +107,10 @@ export function sendApiError(res, options) {
  * @param {string} content - 响应内容
  * @param {string} [modelName] - 模型名称
  * @param {string} [reasoningContent] - 思考/推理过程内容 (OpenAI o1 格式)
+ * @param {object[]} [toolCalls] - 已校验的客户端工具调用
  * @returns {object} OpenAI 格式的响应对象
  */
-export function buildChatCompletion(content, modelName, reasoningContent) {
+export function buildChatCompletion(content, modelName, reasoningContent, toolCalls) {
     const message = {
         role: 'assistant',
         content: content
@@ -117,6 +118,7 @@ export function buildChatCompletion(content, modelName, reasoningContent) {
     if (reasoningContent) {
         message.reasoning_content = reasoningContent;
     }
+    if (toolCalls?.length) message.tool_calls = toolCalls;
 
     return {
         id: 'chatcmpl-' + Date.now(),
@@ -126,7 +128,7 @@ export function buildChatCompletion(content, modelName, reasoningContent) {
         choices: [{
             index: 0,
             message,
-            finish_reason: 'stop'
+            finish_reason: toolCalls?.length ? 'tool_calls' : 'stop'
         }]
     };
 }
@@ -137,12 +139,17 @@ export function buildChatCompletion(content, modelName, reasoningContent) {
  * @param {string} [modelName] - 模型名称
  * @param {string|null} [finishReason='stop'] - 完成原因
  * @param {string} [reasoningContent] - 思考/推理过程内容 (OpenAI o1 格式)
+ * @param {object[]} [toolCalls] - 已校验的客户端工具调用（单个完整增量）
  * @returns {object} OpenAI 格式的流式响应块
  */
-export function buildChatCompletionChunk(content, modelName, finishReason = 'stop', reasoningContent) {
+export function buildChatCompletionChunk(content, modelName, finishReason = 'stop', reasoningContent, toolCalls) {
     const delta = { content };
     if (reasoningContent) {
         delta.reasoning_content = reasoningContent;
+    }
+    if (toolCalls?.length) {
+        delta.role = 'assistant';
+        delta.tool_calls = toolCalls.map((call, index) => ({ index, ...call }));
     }
 
     return {

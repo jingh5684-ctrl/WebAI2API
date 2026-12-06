@@ -3,7 +3,6 @@
  */
 
 import {
-    sleep,
     humanType,
     safeClick,
     pasteImages
@@ -13,9 +12,14 @@ import {
     normalizePageError,
     normalizeHttpError,
     waitForInput,
-    gotoWithCheck
+    gotoWithCheck,
+    isLoginWallVisible,
+    selectArenaModel,
+    ARENA_INPUT_SELECTOR,
+    ARENA_SUBMIT_SELECTOR
 } from '../utils/index.js';
 import { logger } from '../../utils/logger.js';
+import { syncArenaModels } from '../modelSync.js';
 
 // --- 配置常量 ---
 const TARGET_URL = 'https://arena.ai/text/direct';
@@ -33,10 +37,10 @@ const TARGET_URL_SEARCH = 'https://arena.ai/search/direct';
 async function generate(context, prompt, imgPaths, modelId, meta = {}) {
     const { page, config } = context;
     const waitTimeout = config?.backend?.pool?.waitTimeout ?? 120000;
-    const textareaSelector = 'textarea';
+    const textareaSelector = ARENA_INPUT_SELECTOR;
 
-    // Worker 已验证，直接解析模型配置
-    const modelConfig = manifest.models.find(m => m.id === modelId);
+    // Worker 已验证，直接解析模型配置（聚合适配器可直接传入模型定义）
+    const modelConfig = meta.modelConfig || manifest.models.find(m => m.id === modelId);
     const { search } = modelConfig || {};
     const targetUrl = search ? TARGET_URL_SEARCH : TARGET_URL;
 
@@ -47,42 +51,18 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
         // 1. 等待输入框加载
         await waitForInput(page, textareaSelector, { click: false });
 
+        // 1.1 未登录会弹出登录框，无法继续发送
+        if (await isLoginWallVisible(page)) {
+            logger.warn('适配器', '检测到 LMArena 登录弹窗，需要手动登录', meta);
+            return { error: 'LMArena 需要登录：请在该 Worker 的浏览器中手动登录一次（登录态会持久保存），然后重试' };
+        }
+
         // 2. 选择模型
         if (modelId) {
             logger.debug('适配器', `选择模型: ${modelId}`, meta);
-            // 使用键盘导航展开模型选择框：按两次 Shift+Tab 然后 Enter
-            await page.keyboard.down('Shift');
-            await page.keyboard.press('Tab');
-            await page.keyboard.press('Tab');
-            await page.keyboard.up('Shift');
-            await sleep(100, 200);
-            await page.keyboard.press('Enter');
-
-            // 获取模型配置，优先使用 codeName，否则使用 id
             const searchText = modelConfig?.codeName || modelId;
-
-            // 模拟粘贴输入模型名称
-            await page.evaluate((text) => {
-                document.execCommand('insertText', false, text);
-            }, searchText);
-
-            // 等待过滤完成：第一个选项包含目标模型的主 ID
-            // searchText 可能是 codeName（含括号说明），但过滤后的选项应该包含 modelId
-            try {
-                await page.waitForFunction(
-                    (targetId) => {
-                        const firstOption = document.querySelector('[role="option"]');
-                        return firstOption && firstOption.textContent?.includes(targetId);
-                    },
-                    modelId,
-                    { timeout: 5000 }
-                );
-            } catch {
-                // 超时也继续，可能列表结构不同
-                logger.debug('适配器', `等待模型选项过滤超时，继续执行`, meta);
-            }
-            await sleep(300, 500);
-            await page.keyboard.press('Enter');
+            const { selected } = await selectArenaModel(page, { modelId, searchText, kind: search ? 'search' : 'text' });
+            logger.info('适配器', `已选择模型: ${selected}`, meta);
         }
 
         // 3. 上传图片
@@ -108,7 +88,7 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
 
         // 6. 发送提示词
         logger.info('适配器', '发送提示词...', meta);
-        await safeClick(page, 'button[type="submit"]', { bias: 'button' });
+        await safeClick(page, ARENA_SUBMIT_SELECTOR, { bias: 'button' });
 
         logger.info('适配器', '等待生成结果...', meta);
 
@@ -198,7 +178,7 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
 export const manifest = {
     id: 'lmarena_text',
     displayName: 'LMArena (文本生成)',
-    description: '使用 LMArena 平台生成文本，支持多种大语言模型和搜索模式。需要已登录的 LMArena 账户，若不登录会频繁弹出人机验证码且有速率限制。',
+    description: '仅 LMArena 文本生成（拆分模式）。一般直接用 lmarena_all 一个 Worker 同时覆盖文本和图片；需要单独控制文本时再使用本适配器。需要已登录的 LMArena 账户，若不登录会频繁弹出人机验证码且有速率限制。',
 
     // 入口 URL
     getTargetUrl(config, workerConfig) {
@@ -365,6 +345,9 @@ export const manifest = {
 
     // 无需导航处理器
     navigationHandlers: [],
+
+    // 动态模型同步：从平台读取最新模型清单与能力信息（失败时沿用静态清单）
+    syncModels: (page) => syncArenaModels(page, { kind: 'text' }),
 
     // 核心生图方法
     generate

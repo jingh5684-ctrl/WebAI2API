@@ -19,29 +19,70 @@ onMounted(async () => {
     await Promise.all([
         settingsStore.fetchWorkerConfig(),
         settingsStore.fetchPoolConfig(),
-        settingsStore.fetchAdaptersMeta()
+        settingsStore.fetchAdaptersMeta(),
+        settingsStore.fetchAdapterConfig()
     ]);
 });
 
-// 计算属性：适配器选项（包含 merge）
-const adapterOptions = computed(() => {
-    const options = settingsStore.adaptersMeta.map(a => ({
-        label: a.displayName || a.id,
-        value: a.id
-    }));
-    // 将 Merge 选项放在第一个位置
-    if (!options.find(o => o.value === 'merge')) {
-        options.unshift({ label: 'Merge（聚合模式）', value: 'merge' });
+// 适配器是否启用（默认启用）
+const isAdapterEnabled = (id) => {
+    return settingsStore.adapterConfig?.[id]?.enabled !== false;
+};
+
+// 计算属性：适配器选项（按「聚合模式 / 单适配器」分组，停用的标注出来而不是隐藏）
+const adapterOptionGroups = computed(() => {
+    const aggregates = [];
+    const singles = [];
+    for (const a of settingsStore.adaptersMeta) {
+        if (/_all$/.test(a.id)) {
+            aggregates.push(a);
+        } else {
+            singles.push(a);
+        }
     }
-    return options;
+
+    const toOption = (a) => ({
+        label: isAdapterEnabled(a.id) ? (a.displayName || a.id) : `${a.displayName || a.id}（未启用，选中后自动启用）`,
+        value: a.id
+    });
+
+    const groups = [{
+        key: 'aggregate',
+        label: '聚合模式（一个 Worker 同时提供文本 + 图片）',
+        options: [
+            { label: 'Merge（自定义多适配器聚合）', value: 'merge' },
+            ...aggregates.map(toOption)
+        ]
+    }];
+
+    if (singles.length > 0) {
+        groups.push({
+            key: 'single',
+            label: '单适配器（按供应商）',
+            options: singles.map(toOption)
+        });
+    }
+
+    return groups;
 });
+
+// 选中未启用的适配器时自动启用，避免选完在适配器页仍是关闭状态
+const handleAdapterTypeChange = async (value) => {
+    if (!value || value === 'merge' || isAdapterEnabled(value)) return;
+    const existing = settingsStore.adapterConfig?.[value] || {};
+    await settingsStore.saveAdapterConfig({
+        [value]: { ...existing, enabled: true }
+    });
+};
 
 // 计算属性：可聚合的适配器选项（不包含 merge，避免套娃）
 const mergeableAdapterOptions = computed(() => {
     return settingsStore.adaptersMeta
         .filter(a => a.id !== 'merge')
         .map(a => ({
-            label: a.displayName || a.id,
+            label: isAdapterEnabled(a.id)
+                ? (a.displayName || a.id)
+                : `${a.displayName || a.id}（未启用）`,
             value: a.id
         }));
 });
@@ -69,6 +110,10 @@ const columns = [
         title: '代理',
         dataIndex: 'proxy',
         key: 'proxy',
+    },
+    {
+        title: '运行模式',
+        key: 'headless',
     },
     {
         title: '数据标记',
@@ -173,6 +218,7 @@ const editingInstance = ref(null);
 const editForm = ref({
     name: '',
     userDataMark: '',
+    headless: null,
     proxy: false,
     proxyType: 'socks5',
     proxyHost: '',
@@ -191,6 +237,7 @@ const handleCreateInstance = () => {
     editForm.value = {
         name: `instance-${(instanceData.value || []).length + 1}-${randomSuffix}`,
         userDataMark: '',
+        headless: null,
         proxy: false,
         proxyType: 'socks5',
         proxyHost: '',
@@ -210,6 +257,7 @@ const handleEdit = (record) => {
     editForm.value = {
         name: record.name,
         userDataMark: record.userDataMark || '',
+        headless: typeof record.headless === 'boolean' ? record.headless : null,
         proxy: record.proxy ? true : false,
         proxyType: record.proxy?.type || 'socks5',
         proxyHost: record.proxy?.host || '',
@@ -239,6 +287,7 @@ const handleSaveEdit = async () => {
     const instanceToSave = {
         name: editForm.value.name,
         userDataMark: editForm.value.userDataMark,
+        headless: editForm.value.headless,
         workers: editForm.value.workers,
         // 如果启用了代理，则构建代理对象，否则为 null
         proxy: editForm.value.proxy ? {
@@ -285,9 +334,11 @@ const workerForm = ref({
 const handleAddWorker = () => {
     editingWorkerIndex.value = -1;
     const randomSuffix = Math.random().toString(36).substring(2, 7);
+    // 默认优先选中「聚合模式」适配器（如 lmarena_all）
+    const firstAggregate = settingsStore.adaptersMeta.find(a => /_all$/.test(a.id));
     workerForm.value = {
         name: `worker-${editForm.value.workers.length + 1}-${randomSuffix}`,
-        type: 'lmarena',
+        type: firstAggregate?.id || 'lmarena',
         mergeTypes: [],
         mergeMonitor: ''
     };
@@ -458,6 +509,14 @@ const handleRemoveWorker = (index) => {
                         </a-tag>
                     </template>
 
+                    <!-- 运行模式 -->
+                    <template v-else-if="column.key === 'headless'">
+                        <a-tag
+                            :color="record.headless === true ? 'blue' : (record.headless === false ? 'green' : 'default')">
+                            {{ record.headless === true ? '无头' : (record.headless === false ? '有头' : '跟随全局') }}
+                        </a-tag>
+                    </template>
+
                     <!-- 操作列 -->
                     <template v-else-if="column.key === 'action'">
                         <span>
@@ -490,6 +549,19 @@ const handleRemoveWorker = (index) => {
                         用于区分实例数据存储的文件夹名称 (userDataMark)
                     </div>
                     <a-input v-model:value="editForm.userDataMark" placeholder="请输入数据标记，如: main-gemini" />
+                </div>
+
+                <!-- 无头模式（实例级） -->
+                <div style="margin-bottom: 16px;">
+                    <div style="font-weight: 600; margin-bottom: 4px;">无头模式</div>
+                    <div style="font-size: 12px; color: #8c8c8c; margin-bottom: 8px;">
+                        无头运行不显示浏览器窗口；需要过人机验证的实例建议保持有头
+                    </div>
+                    <a-select v-model:value="editForm.headless" style="width: 100%" :options="[
+                        { label: '跟随全局设置', value: null },
+                        { label: '无头（启用）', value: true },
+                        { label: '有头（禁用）', value: false }
+                    ]" />
                 </div>
 
                 <!-- 代理设置（折叠面板） -->
@@ -606,7 +678,16 @@ const handleRemoveWorker = (index) => {
 
             <div style="margin-bottom: 16px;">
                 <div style="font-weight: 600; margin-bottom: 8px;">适配器类型</div>
-                <a-select v-model:value="workerForm.type" style="width: 100%" :options="adapterOptions" />
+                <a-select v-model:value="workerForm.type" style="width: 100%" @change="handleAdapterTypeChange">
+                    <a-select-opt-group v-for="group in adapterOptionGroups" :key="group.key" :label="group.label">
+                        <a-select-option v-for="opt in group.options" :key="opt.value" :value="opt.value">
+                            {{ opt.label }}
+                        </a-select-option>
+                    </a-select-opt-group>
+                </a-select>
+                <div style="font-size: 12px; color: #8c8c8c; margin-top: 6px;">
+                    聚合模式会把同一供应商的文本和图片适配器合成一个 Worker，按模型自动分发；只需挂一个 Worker 即可同时用文本和图片。
+                </div>
             </div>
 
             <!-- Merge 模式额外配置 -->

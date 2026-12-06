@@ -125,6 +125,78 @@ function getWebGLPlatform(osName) {
     return 'lin';
 }
 
+// 期望的桌面分辨率 (屏幕过大/过小都会让视口异常，且容易被识别)
+const DESKTOP_SCREEN_CANDIDATES = [
+    { width: 1280, height: 720 },
+    { width: 1366, height: 768 }
+];
+
+/**
+ * 将指纹中的屏幕尺寸收敛到桌面范围，并保证各字段自洽
+ * @param {object} fingerprint - 指纹对象
+ */
+function clampFingerprintScreen(fingerprint) {
+    const { width, height } = DESKTOP_SCREEN_CANDIDATES[Math.floor(Math.random() * DESKTOP_SCREEN_CANDIDATES.length)];
+    const availHeight = height - 40; // 任务栏高度
+    const innerHeight = availHeight - 90; // 浏览器标题栏 + 地址栏
+
+    fingerprint.screen = {
+        ...fingerprint.screen,
+        pageXOffset: 0,
+        pageYOffset: 0,
+        screenX: 0,
+        screenY: 0,
+        hasHDR: false,
+        width,
+        height,
+        availWidth: width,
+        availHeight,
+        outerWidth: width,
+        outerHeight: availHeight,
+        innerWidth: width,
+        innerHeight,
+        clientWidth: width,
+        clientHeight: innerHeight,
+        colorDepth: 24,
+        pixelDepth: 24,
+        devicePixelRatio: 1
+    };
+
+    logger.info('浏览器', `已将屏幕尺寸收敛为 ${width}x${height}`);
+}
+
+/**
+ * 生成基础指纹
+ * 注意：fingerprint-generator 在 "屏幕范围约束 + Firefox UA" 的部分组合下
+ * 无法采样出可用样本（重试 10 次后抛出 Failed to generate a consistent fingerprint），
+ * 因此失败时退化为无屏幕约束生成，再把屏幕尺寸收敛到桌面范围。
+ * @param {string} currentOS - 操作系统标识
+ * @returns {object} 指纹对象
+ */
+function generateBaseFingerprint(currentOS) {
+    const baseOptions = {
+        browsers: ['firefox'],
+        operatingSystems: [currentOS],
+        devices: ['desktop'],
+        locales: ['en-US']
+    };
+
+    try {
+        const generator = new FingerprintGenerator({
+            ...baseOptions,
+            screen: { minWidth: 1280, maxWidth: 1366, minHeight: 720, maxHeight: 768 }
+        });
+        return generator.getFingerprint().fingerprint;
+    } catch (e) {
+        logger.warn('浏览器', `按屏幕范围生成指纹失败(${e.message})，改用无屏幕约束生成`);
+
+        const generator = new FingerprintGenerator(baseOptions);
+        const fingerprint = generator.getFingerprint().fingerprint;
+        clampFingerprintScreen(fingerprint);
+        return fingerprint;
+    }
+}
+
 /**
  * 获取或生成持久化指纹 (含 WebGL 配置校验)
  * @param {string} filePath - JSON文件保存路径
@@ -174,15 +246,7 @@ async function getPersistentFingerprint(filePath) {
     // 3. 如果指纹完全不存在，生成新的基础指纹
     if (!fingerprintData) {
         logger.info('浏览器', `正在为系统 [${currentOS}] 生成新指纹...`);
-        const generatorOptions = {
-            browsers: ['firefox'],
-            operatingSystems: [currentOS],
-            devices: ['desktop'],
-            locales: ['en-US'],
-            screen: { minWidth: 1280, maxWidth: 1366, minHeight: 720, maxHeight: 768 }
-        };
-        const generator = new FingerprintGenerator(generatorOptions);
-        fingerprintData = generator.getFingerprint().fingerprint;
+        fingerprintData = generateBaseFingerprint(currentOS);
 
         // 清洗 UA 版本
         if (fingerprintData.navigator) {
@@ -246,7 +310,8 @@ async function getPersistentFingerprint(filePath) {
  * @param {object} config - 全局配置对象
  * @param {object} options - 启动选项
  * @param {string} options.userDataDir - 用户数据目录路径
- * @param {string} [options.userDataMark] - 用户数据目录标识 (用于日志显示)
+ * @param {string} [options.instanceName] - 实例名称 (用于日志显示)
+ * @param {boolean} [options.headless] - 实例级无头模式覆盖，未设置时跟随全局配置
  * @param {object} [options.proxyConfig] - Worker 级代理配置
  * @returns {Promise<{context: object, page: object}>} 浏览器上下文和初始页面
  */
@@ -254,6 +319,7 @@ export async function initBrowserBase(config, options = {}) {
     const {
         userDataDir,
         instanceName = null,
+        headless = undefined,
         proxyConfig = null
     } = options;
 
@@ -263,10 +329,12 @@ export async function initBrowserBase(config, options = {}) {
     // 检测登录模式和 Xvfb 模式
     const isLoginMode = process.argv.some(arg => arg.startsWith('-login'));
     const isXvfbMode = process.env.XVFB_RUNNING === 'true';
-    const headlessMode = config?.browser?.headless && !isLoginMode && !isXvfbMode;
+    // 实例级配置优先于全局配置
+    const desiredHeadless = typeof headless === 'boolean' ? headless : config?.browser?.headless;
+    const headlessMode = desiredHeadless && !isLoginMode && !isXvfbMode;
 
     // 如果配置了无头模式但被强制禁用，输出原因
-    if (config?.browser?.headless && !headlessMode) {
+    if (desiredHeadless && !headlessMode) {
         const reasons = [];
         if (isLoginMode) reasons.push('登录模式');
         if (isXvfbMode) reasons.push('Xvfb 模式');

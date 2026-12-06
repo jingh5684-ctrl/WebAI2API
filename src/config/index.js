@@ -184,6 +184,7 @@ function flattenInstancesToWorkers(instances, globalProxy) {
                 // 从 Instance 继承的属性
                 instanceName: instance.name,
                 userDataMark: instance.userDataMark || null,
+                headless: instance.headless,
                 userDataDir,
                 resolvedProxy
             });

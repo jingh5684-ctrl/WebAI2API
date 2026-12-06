@@ -34,19 +34,21 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
     // 是否使用深度思考模式
     const useThinking = modelId === 'seed-thinking' || modelId === 'seed-pro';
 
-    // 模型 ID 到菜单项无障碍名称的正则表达式映射（兼容英文、简繁体中文）
+    // 模型 ID 到菜单项无障碍名称的正则表达式映射（兼容新旧界面、英文和简繁体中文）
     const MODEL_MENU_MAP = {
-        'seed': /Fast Solves most questions|快速 适用于大部分情况|快速 適用於大部分情況/,
-        'seed-thinking': /Think Solves more complex problems|思考 擅长解决更难的问题|思考 擅長解決更難的問題/,
-        'seed-pro': /Pro Advanced Pro model|专家 研究级智能模型|專家 研究級智慧模型/
+        'seed': /快速|Fast/,
+        'seed-thinking': /思考|Think/,
+        'seed-pro': /专家|專家|Pro/
     };
 
     try {
         logger.info('适配器', '开启新会话...', meta);
         await gotoWithCheck(page, TARGET_URL);
 
-        // 1. 等待输入框加载
-        const inputLocator = page.locator('textarea.semi-input-textarea');
+        // 1. 等待输入框加载（新界面为 contenteditable 编辑器，旧界面为 textarea）
+        const inputLocator = page.locator(
+            '#input-engine-container div.tiptap[contenteditable="true"], #input-engine-container textarea.semi-input-textarea'
+        ).first();
         await waitForInput(page, inputLocator, { click: false });
 
         // 2. 选择模型
@@ -56,8 +58,8 @@ async function generate(context, prompt, imgPaths, modelId, meta = {}) {
 
         // 给予 1 秒的缓冲时间等待 React 渲染按钮
         await sleep(1000); // 确保有一定的渲染时间
-        const modelSelectorBtn = page.locator('#input-engine-container button[aria-haspopup="menu"]')
-            .filter({ hasText: /Fast|Think|Pro|快速|思考|专家|專家/ })
+        const modelSelectorBtn = page.locator('#input-engine-container button')
+            .filter({ hasText: /快速|思考|专家|專家|Fast|Think|Pro/i })
             .first();
         let selectorExists = false;
         try {
@@ -311,6 +313,75 @@ function parseSSEResponse(body, useThinking) {
 }
 
 /**
+ * 从页面模型菜单同步文本模型清单
+ * @param {object} page - Playwright 页面
+ * @returns {Promise<object[]|null>} 模型定义列表，无法获取时返回 null
+ */
+async function syncModels(page, browserContext = null) {
+    let workPage = page;
+    let ownsPage = false;
+
+    try {
+        // 优先在后台标签页同步，避免干扰正在展示的 Worker 页面
+        if (browserContext) {
+            workPage = await browserContext.newPage();
+            ownsPage = true;
+        }
+
+        await gotoWithCheck(workPage, TARGET_URL);
+        const root = workPage.locator('#input-engine-container');
+        await root.waitFor({ state: 'visible', timeout: 20000 });
+        await sleep(800);
+
+        const modelBtn = root.locator('button')
+            .filter({ hasText: /快速|思考|专家|專家|Fast|Think|Pro/ }).first();
+        try {
+            await modelBtn.waitFor({ state: 'visible', timeout: 15000 });
+        } catch {
+            return null;
+        }
+
+        await safeClick(workPage, modelBtn, { bias: 'button' });
+        const items = workPage.locator('[role="menuitem"]');
+        await items.first().waitFor({ state: 'visible', timeout: 5000 });
+
+        const models = [];
+        const count = await items.count();
+        for (let i = 0; i < count; i++) {
+            const text = ((await items.nth(i).innerText()) || '').trim();
+            if (!text) continue;
+
+            const name = text.split('\n')[0].trim();
+            let id = null;
+            if (/Fast|快速/.test(text)) id = 'seed';
+            else if (/Think|思考/.test(text)) id = 'seed-thinking';
+            else if (/Pro|专家|專家/.test(text)) id = 'seed-pro';
+
+            if (id) {
+                models.push({
+                    id,
+                    codeName: name,
+                    displayName: name,
+                    type: 'text',
+                    imagePolicy: 'optional',
+                    capabilities: ['text']
+                });
+            }
+        }
+
+        await workPage.keyboard.press('Escape').catch(() => { });
+        return models.length > 0 ? models : null;
+    } catch {
+        return null;
+    } finally {
+        if (ownsPage) {
+            await workPage.close().catch(() => { });
+            await page.bringToFront().catch(() => { });
+        }
+    }
+}
+
+/**
  * 适配器 manifest
  */
 export const manifest = {
@@ -329,6 +400,9 @@ export const manifest = {
     ],
 
     navigationHandlers: [],
+
+    // 动态模型同步
+    syncModels,
 
     generate
 };

@@ -181,6 +181,7 @@ export function getInstancesConfig() {
     return instances.map(inst => ({
         name: inst.name,
         userDataMark: inst.userDataMark || null,
+        headless: typeof inst.headless === 'boolean' ? inst.headless : null,
         proxy: inst.proxy ? {
             enable: inst.proxy.enable || false,
             type: inst.proxy.type || 'http',
@@ -214,6 +215,10 @@ export function saveInstancesConfig(data) {
 
         if (inst.userDataMark) {
             result.userDataMark = inst.userDataMark;
+        }
+
+        if (typeof inst.headless === 'boolean') {
+            result.headless = inst.headless;
         }
 
         if (inst.proxy && inst.proxy.enable) {

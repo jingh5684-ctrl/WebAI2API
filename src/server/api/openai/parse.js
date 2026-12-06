@@ -8,6 +8,7 @@ import path from 'path';
 import sharp from 'sharp';
 import { IMAGE_POLICY } from '../../../backend/registry.js';
 import { ERROR_CODES, getErrorMessage } from '../../errors.js';
+import { prepareToolContext, buildToolPrompt } from './tools.js';
 
 /**
  * 构造解析错误结果
@@ -77,7 +78,7 @@ export async function parseRequest(data, options) {
     const isStreaming = data.stream === true;
 
     // 验证 messages
-    if (!messages || messages.length === 0) {
+    if (!Array.isArray(messages) || messages.length === 0 || messages.some(m => !m || typeof m !== 'object')) {
         return parseError(ERROR_CODES.NO_MESSAGES);
     }
 
@@ -85,10 +86,12 @@ export async function parseRequest(data, options) {
     let modelKey = null;
     let isTextMode = false;
 
+    let selectedModel;
     if (data.model) {
         // 检查模型是否在支持列表中
         const supportedModels = getSupportedModels();
-        const isSupported = supportedModels.data.some(m => m.id === data.model);
+        selectedModel = supportedModels.data.find(m => m.id === data.model);
+        const isSupported = !!selectedModel;
 
         if (isSupported) {
             modelKey = data.model;
@@ -111,11 +114,23 @@ export async function parseRequest(data, options) {
         logger.info('服务器', '未指定模型，使用网页默认', { id: requestId });
     }
 
+    let toolContext;
+    try {
+        toolContext = prepareToolContext(data, selectedModel && { ...selectedModel, type: isTextMode ? 'text' : 'image' });
+    } catch (error) {
+        return parseError(ERROR_CODES.INVALID_TOOLS, error.message);
+    }
+    // Pin emulated tool conversations to Arena even if an unprefixed model has
+    // same-named alternatives on other workers / merge failover routes.
+    if (toolContext && !modelKey.includes('/')) modelKey = `${toolContext.adapterId}/${modelKey}`;
+
     // ============================================================
     // 分支 A: 文本模型解析 (构建虚拟上下文)
     // ============================================================
     if (isTextMode) {
-        return await parseTextRequest(messages, tempDir, imageLimit, modelKey, isStreaming);
+        const parsed = await parseTextRequest(messages, tempDir, imageLimit, modelKey, isStreaming, toolContext);
+        if (parsed.success) parsed.data.modelName = data.model;
+        return parsed;
     }
 
     // ============================================================
@@ -127,7 +142,7 @@ export async function parseRequest(data, options) {
 /**
  * 解析文本请求 (构建虚拟上下文)
  */
-async function parseTextRequest(messages, tempDir, imageLimit, modelId, isStreaming) {
+async function parseTextRequest(messages, tempDir, imageLimit, modelId, isStreaming, toolContext) {
     let systemPrompt = '';
     let historyPrompt = '';
     let currentPrompt = '';
@@ -170,6 +185,11 @@ async function parseTextRequest(messages, tempDir, imageLimit, modelId, isStream
             }
         }
         return textBuffer;
+    }
+
+    if (toolContext) {
+        const prompt = await buildToolPrompt(messages, processContent, toolContext);
+        return { success: true, data: { prompt, imagePaths, modelId, modelName: modelId, isStreaming, toolContext } };
     }
 
     // 1. 提取 System Prompt

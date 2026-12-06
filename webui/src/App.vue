@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { Modal, message } from 'ant-design-vue';
 import {
@@ -48,10 +48,33 @@ const apiTestResults = ref({
 });
 const chatTestPrompt = ref('Say hello in one word');
 const chatTestModel = ref('');
+const chatTestWorker = ref('');
 const chatModelList = ref([]);
 const chatImageList = ref([]);
 const chatStreamMode = ref(false);
 const chatStreamContent = ref('');
+
+// 可选测试目标（Worker）
+const workerOptions = computed(() => {
+  const map = new Map();
+  for (const model of chatModelList.value) {
+    if (model.worker && !map.has(model.worker)) {
+      map.set(model.worker, { value: model.worker, label: `${model.worker}（${model.adapter || '未知'}）` });
+    }
+  }
+  return [{ value: '', label: '全部 Worker' }, ...Array.from(map.values())];
+});
+
+// 按所选 Worker 过滤模型
+const filteredModelList = computed(() => {
+  if (!chatTestWorker.value) return chatModelList.value;
+  return chatModelList.value.filter(m => m.worker === chatTestWorker.value);
+});
+
+// 切换 Worker 后自动选中该 Worker 的第一个模型
+const onWorkerChange = () => {
+  chatTestModel.value = filteredModelList.value[0]?.id || '';
+};
 
 // 获取模型列表
 const fetchModelList = async () => {
@@ -545,12 +568,22 @@ onMounted(async () => {
             </a-button>
           </template>
 
+          <!-- 测试目标（Worker） -->
+          <div style="margin-bottom: 12px;">
+            <div style="font-size: 12px; color: #8c8c8c; margin-bottom: 4px;">测试目标</div>
+            <a-select v-model:value="chatTestWorker" style="width: 100%" size="small" @change="onWorkerChange">
+              <a-select-option v-for="option in workerOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </a-select-option>
+            </a-select>
+          </div>
+
           <!-- 模型选择 -->
           <div style="margin-bottom: 12px;">
             <div style="font-size: 12px; color: #8c8c8c; margin-bottom: 4px;">模型</div>
             <a-select v-model:value="chatTestModel" style="width: 100%" size="small" placeholder="选择模型" show-search>
-              <a-select-option v-for="model in chatModelList" :key="model.id" :value="model.id">
-                {{ model.id }}
+              <a-select-option v-for="model in filteredModelList" :key="model.id" :value="model.id">
+                {{ model.display_name || model.id }}
               </a-select-option>
             </a-select>
           </div>
